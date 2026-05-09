@@ -1,5 +1,23 @@
 const STORAGE_KEY = 'customPerlerPaletteSelections';
 
+/** 编辑器是否仅用《豆花》游戏 19 宝石色（false 则用完整 MARD 映射色库） */
+export const LEVEL_EDITOR_GAME_PALETTE_ONLY_KEY = 'levelEditor_useGamePaletteOnly';
+
+export function loadGamePaletteOnlyPreference(): boolean {
+  if (typeof window === 'undefined') return true;
+  const v = localStorage.getItem(LEVEL_EDITOR_GAME_PALETTE_ONLY_KEY);
+  if (v === '0' || v === 'false') return false;
+  return true;
+}
+
+export function saveGamePaletteOnlyPreference(gameOnly: boolean): void {
+  try {
+    localStorage.setItem(LEVEL_EDITOR_GAME_PALETTE_ONLY_KEY, gameOnly ? '1' : '0');
+  } catch (error) {
+    console.error('无法保存「仅游戏色板」偏好:', error);
+  }
+}
+
 export interface PaletteSelections {
   [hexValue: string]: boolean;
 }

@@ -1,14 +1,14 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { MappedPixel } from '../../utils/pixelation';
-import { 
-  getAllConnectedRegions, 
-  isRegionCompleted, 
-  getRegionCenter, 
-  sortRegionsByDistance, 
-  sortRegionsBySize,
-  getConnectedRegion
+import {
+    getAllConnectedRegions,
+    isRegionCompleted,
+    getRegionCenter,
+    sortRegionsByDistance,
+    sortRegionsBySize,
+    getConnectedRegion
 } from '../../utils/floodFillUtils';
 import FocusCanvas from '../../components/FocusCanvas';
 import ColorStatusBar from '../../components/ColorStatusBar';

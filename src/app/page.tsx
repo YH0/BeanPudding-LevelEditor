@@ -21,13 +21,29 @@ import DownloadSettingsModal, { gridLineColorOptions } from '../components/Downl
 import { downloadImage, importCsvData, importLevelTxtData } from '../utils/imageDownloader';
 
 import {
-    colorSystemOptions,
-    convertPaletteToColorSystem,
     getColorKeyByHex,
     getMardToHexMapping,
     sortColorsByHue,
     ColorSystem
 } from '../utils/colorSystemUtils';
+
+import PixelatedPreviewCanvas from '../components/PixelatedPreviewCanvas';
+import GridTooltip from '../components/GridTooltip';
+import FloatingColorPalette from '../components/FloatingColorPalette';
+import FloatingToolbar from '../components/FloatingToolbar';
+import MagnifierTool from '../components/MagnifierTool';
+import MagnifierSelectionOverlay from '../components/MagnifierSelectionOverlay';
+import {
+  loadPaletteSelections,
+  presetToSelections,
+  PaletteSelections,
+  savePaletteSelections,
+  loadGamePaletteOnlyPreference,
+  saveGamePaletteOnlyPreference,
+} from '../utils/localStorageUtils';
+import { TRANSPARENT_KEY, transparentColorData } from '../utils/pixelEditingUtils';
+import FocusModePreDownloadModal from '../components/FocusModePreDownloadModal';
+import { BEAN_PUDDING_GAME_PALETTE_HEX } from '../config/beanPuddingGamePalette';
 
 // 添加自定义动画样式
 const floatAnimation = `
@@ -79,20 +95,48 @@ const fullBeadPalette: PaletteColor[] = Object.entries(mardToHexMapping)
   })
   .filter((color): color is PaletteColor => color !== null);
 
-// ++ Add definition for background color keys ++
+const BEAN_PUDDING_HEX_SET = new Set(BEAN_PUDDING_GAME_PALETTE_HEX.map((h) => h.toUpperCase()));
 
-// 1. 导入新组件
-import PixelatedPreviewCanvas from '../components/PixelatedPreviewCanvas';
-import GridTooltip from '../components/GridTooltip';
-import CustomPaletteEditor from '../components/CustomPaletteEditor';
-import FloatingColorPalette from '../components/FloatingColorPalette';
-import FloatingToolbar from '../components/FloatingToolbar';
-import MagnifierTool from '../components/MagnifierTool';
-import MagnifierSelectionOverlay from '../components/MagnifierSelectionOverlay';
-import { loadPaletteSelections, savePaletteSelections, presetToSelections, PaletteSelections } from '../utils/localStorageUtils';
-import { TRANSPARENT_KEY, transparentColorData } from '../utils/pixelEditingUtils';
+/** 仅含《豆花》游戏内置宝石 19 色，顺序与 `DEFAULT_LEVEL_PALETTE`／格子颜色索引 c≥1 的下标 c-1 一致 */
+const beanGamePalette: PaletteColor[] = BEAN_PUDDING_GAME_PALETTE_HEX.map((h) => {
+  const found = fullBeadPalette.find((c) => c.hex.toUpperCase() === h.toUpperCase());
+  return found ?? null;
+}).filter((c): c is PaletteColor => c !== null);
 
-import FocusModePreDownloadModal from '../components/FocusModePreDownloadModal';
+if (beanGamePalette.length !== BEAN_PUDDING_GAME_PALETTE_HEX.length) {
+  console.warn(
+    `[beanGamePalette] 仅解析到 ${beanGamePalette.length}/${BEAN_PUDDING_GAME_PALETTE_HEX.length} 色，请检查 colorSystemMapping 是否含游戏色 hex`,
+  );
+}
+
+/** 游戏色板全选状态（勾选对象仅含与 DEFAULT_LEVEL_PALETTE 对应的 19 个 hex） */
+function buildBeanPuddingGamePaletteSelections(): PaletteSelections {
+  const gameHexes = BEAN_PUDDING_GAME_PALETTE_HEX.map((h) => h.toUpperCase());
+  return presetToSelections(gameHexes, gameHexes);
+}
+
+/** 从当前勾选映射到完整 MARD 色库；未出现过的 hex 默认勾选 */
+function expandSelectionsToFullMard(sel: PaletteSelections): PaletteSelections {
+  const out: PaletteSelections = {};
+  fullBeadPalette.forEach((c) => {
+    const h = c.hex.toUpperCase();
+    out[h] = sel[h] !== false;
+  });
+  return out;
+}
+
+/** 仅保留游戏 19 色键；游戏色在 sel 中有记录则沿用，否则默认勾选 */
+function shrinkSelectionsToGameGems(sel: PaletteSelections): PaletteSelections {
+  const out = buildBeanPuddingGamePaletteSelections();
+  BEAN_PUDDING_GAME_PALETTE_HEX.forEach((h) => {
+    const u = h.toUpperCase();
+    if (sel[u] !== undefined) out[u] = !!sel[u];
+  });
+  return out;
+}
+
+/** 编辑器固定展示 MARD 体系（BP01…），色号系统切换已移除 */
+const EDITOR_COLOR_SYSTEM: ColorSystem = 'MARD';
 
 export default function Home() {
   const [originalImageSrc, setOriginalImageSrc] = useState<string | null>(null);
@@ -103,12 +147,8 @@ export default function Home() {
   // 添加像素化模式状态
   const [pixelationMode, setPixelationMode] = useState<PixelationMode>(PixelationMode.Dominant); // 默认为卡通模式
   
-  // 新增：色号系统选择状态
-  const [selectedColorSystem, setSelectedColorSystem] = useState<ColorSystem>('MARD');
-  
-  const [activeBeadPalette, setActiveBeadPalette] = useState<PaletteColor[]>(() => {
-      return fullBeadPalette; // 默认使用全部颜色
-  });
+  /** 开启：仅用《豆花》游戏 19 宝石色；关闭：完整 MARD 映射拼豆色库（可勾选裁剪） */
+  const [useGamePaletteOnly, setUseGamePaletteOnly] = useState<boolean>(() => loadGamePaletteOnlyPreference());
   // 状态变量：存储被排除的颜色（hex值）
   const [excludedColorKeys, setExcludedColorKeys] = useState<Set<string>>(new Set());
   const [showExcludedColors, setShowExcludedColors] = useState<boolean>(false);
@@ -125,7 +165,6 @@ export default function Home() {
   // 新增：一键擦除模式状态
   const [isEraseMode, setIsEraseMode] = useState<boolean>(false);
   const [customPaletteSelections, setCustomPaletteSelections] = useState<PaletteSelections>({});
-  const [isCustomPaletteEditorOpen, setIsCustomPaletteEditorOpen] = useState<boolean>(false);
   const [isCustomPalette, setIsCustomPalette] = useState<boolean>(false);
   
   // ++ 新增：下载设置相关状态 ++
@@ -155,6 +194,17 @@ export default function Home() {
     isActive: false,
     step: 'select-source'
   });
+
+  /** 侧栏在行内点「更换」后：待选目标的源色 hex（大写）；选中时画布高亮该色） */
+  const [pendingReplaceSourceHex, setPendingReplaceSourceHex] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!colorCounts || !pendingReplaceSourceHex) return;
+    if (!Object.keys(colorCounts).some((k) => k.toUpperCase() === pendingReplaceSourceHex)) {
+      setPendingReplaceSourceHex(null);
+      setHighlightColorKey(null);
+    }
+  }, [colorCounts, pendingReplaceSourceHex]);
 
   // 新增：组件挂载状态
   const [isMounted, setIsMounted] = useState<boolean>(false);
@@ -186,6 +236,15 @@ export default function Home() {
   const [currentLevelId, setCurrentLevelId] = useState<number | null>(null);
   const [txtImportedColorIndexByHex, setTxtImportedColorIndexByHex] = useState<Record<string, number> | null>(null);
   const [isTxtImportMode, setIsTxtImportMode] = useState<boolean>(false);
+
+  /** 必须同步推导：勿用单独的 setState Effect，否则会晚一拍，像素化仍用上一次的「全库/19色」调色板 */
+  const activeBeadPalette = useMemo(() => {
+    const base = useGamePaletteOnly ? beanGamePalette : fullBeadPalette;
+    return base.filter((color) => {
+      const normalizedHex = color.hex.toUpperCase();
+      return Boolean(customPaletteSelections[normalizedHex]) && !excludedColorKeys.has(normalizedHex);
+    });
+  }, [useGamePaletteOnly, customPaletteSelections, excludedColorKeys, remapTrigger]);
 
   // 放大镜切换处理函数
   const handleToggleMagnifier = () => {
@@ -260,8 +319,6 @@ export default function Home() {
   const originalCanvasRef = useRef<HTMLCanvasElement>(null);
   const pixelatedCanvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  // ++ 添加: Ref for import file input ++
-  const importPaletteInputRef = useRef<HTMLInputElement>(null);
   //const longPressTimerRef = useRef<NodeJS.Timeout | null>(null);
   // ++ Re-add touch refs needed for tooltip logic ++
   //const touchStartPosRef = useRef<{ x: number; y: number; pageX: number; pageY: number } | null>(null);
@@ -271,19 +328,6 @@ export default function Home() {
   const mainRef = useRef<HTMLElement>(null);
 
   // --- Derived State ---
-
-  // Update active palette based on selection and exclusions
-  useEffect(() => {
-    const newActiveBeadPalette = fullBeadPalette.filter(color => {
-      const normalizedHex = color.hex.toUpperCase();
-      const isSelectedInCustomPalette = customPaletteSelections[normalizedHex];
-      const isNotExcluded = !excludedColorKeys.has(normalizedHex);
-      return isSelectedInCustomPalette && isNotExcluded;
-    });
-    // 根据选择的色号系统转换调色板
-    const convertedPalette = convertPaletteToColorSystem(newActiveBeadPalette, selectedColorSystem);
-    setActiveBeadPalette(convertedPalette);
-  }, [customPaletteSelections, excludedColorKeys, remapTrigger, selectedColorSystem]);
 
   // ++ 添加：当状态变化时同步更新输入框的值 ++
   useEffect(() => {
@@ -319,14 +363,14 @@ export default function Home() {
 
     // 使用色相排序而不是色号排序
     return sortColorsByHue(colorData);
-  }, [mappedPixelData, selectedColorSystem, txtImportedColorIndexByHex]);
+  }, [mappedPixelData, txtImportedColorIndexByHex]);
 
   function getDisplayKeyForHex(hexValue: string): string {
     const normalizedHex = hexValue.toUpperCase();
     if (txtImportedColorIndexByHex && Number.isFinite(txtImportedColorIndexByHex[normalizedHex])) {
       return String(txtImportedColorIndexByHex[normalizedHex]);
     }
-    return getColorKeyByHex(normalizedHex, selectedColorSystem);
+    return getColorKeyByHex(normalizedHex, EDITOR_COLOR_SYSTEM);
   }
 
   function tryExtractLevelId(raw: string | null | undefined): number | null {
@@ -363,66 +407,85 @@ export default function Home() {
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
   }
 
-  // 初始化时从本地存储加载自定义色板选择
+  // 初始化时从本地存储加载自定义色板选择（随「仅游戏色板」偏好分支）
   useEffect(() => {
-    // 尝试从localStorage加载
+    const gameOnly = loadGamePaletteOnlyPreference();
     const savedSelections = loadPaletteSelections();
-    if (savedSelections && Object.keys(savedSelections).length > 0) {
-      console.log('从localStorage加载的数据键数量:', Object.keys(savedSelections).length);
-      // 验证加载的数据是否都是有效的hex值
-      const allHexValues = fullBeadPalette.map(color => color.hex.toUpperCase());
-      const validSelections: PaletteSelections = {};
-      let hasValidData = false;
-      let validCount = 0;
-      let invalidCount = 0;
-      
-      Object.entries(savedSelections).forEach(([key, value]) => {
-        // 严格验证：键必须是有效的hex格式，并且存在于调色板中
-        if (/^#[0-9A-F]{6}$/i.test(key) && allHexValues.includes(key.toUpperCase())) {
-          validSelections[key.toUpperCase()] = value;
-          hasValidData = true;
-          validCount++;
-        } else {
-          invalidCount++;
-        }
-      });
-      
-      console.log(`验证结果: 有效键 ${validCount} 个, 无效键 ${invalidCount} 个`);
-      
-      if (hasValidData) {
-        setCustomPaletteSelections(validSelections);
-    setIsCustomPalette(true);
-    } else {
-        console.log('所有数据都无效，清除localStorage并重新初始化');
-        // 如果本地数据无效，清除localStorage并默认选择所有颜色
-        localStorage.removeItem('customPerlerPaletteSelections');
-        const allHexValues = fullBeadPalette.map(color => color.hex.toUpperCase());
-        const initialSelections = presetToSelections(allHexValues, allHexValues);
-      setCustomPaletteSelections(initialSelections);
-      setIsCustomPalette(false);
-    }
-    } else {
-      console.log('没有localStorage数据，默认选择所有颜色');
-      // 如果没有保存的选择，默认选择所有颜色
-      const allHexValues = fullBeadPalette.map(color => color.hex.toUpperCase());
-      const initialSelections = presetToSelections(allHexValues, allHexValues);
-      setCustomPaletteSelections(initialSelections);
-      setIsCustomPalette(false);
-    }
-  }, []); // 只在组件首次加载时执行
 
-  // 更新 activeBeadPalette 基于自定义选择和排除列表
-  useEffect(() => {
-    const newActiveBeadPalette = fullBeadPalette.filter(color => {
-      const normalizedHex = color.hex.toUpperCase();
-      const isSelectedInCustomPalette = customPaletteSelections[normalizedHex];
-      // 使用hex值进行排除检查
-      const isNotExcluded = !excludedColorKeys.has(normalizedHex);
-      return isSelectedInCustomPalette && isNotExcluded;
+    if (gameOnly) {
+      if (savedSelections && Object.keys(savedSelections).length > 0) {
+        console.log('从localStorage加载的数据键数量:', Object.keys(savedSelections).length);
+        const merged = buildBeanPuddingGamePaletteSelections();
+        let hasValidGameKey = false;
+        let validCount = 0;
+        let invalidCount = 0;
+
+        Object.entries(savedSelections).forEach(([key, value]) => {
+          const u = key.toUpperCase();
+          if (/^#[0-9A-F]{6}$/i.test(key) && BEAN_PUDDING_HEX_SET.has(u)) {
+            merged[u] = !!value;
+            hasValidGameKey = true;
+            validCount++;
+          } else {
+            invalidCount++;
+          }
+        });
+
+        console.log(`验证结果: 游戏色板内有效键 ${validCount} 个, 已忽略 ${invalidCount} 个`);
+
+        if (hasValidGameKey) {
+          setCustomPaletteSelections(merged);
+          setIsCustomPalette(true);
+        } else {
+          console.log('所有数据都无效，清除localStorage并默认使用《豆花》游戏色板');
+          localStorage.removeItem('customPerlerPaletteSelections');
+          setCustomPaletteSelections(buildBeanPuddingGamePaletteSelections());
+          setIsCustomPalette(true);
+        }
+      } else {
+        console.log('没有localStorage数据，默认使用《豆花》游戏色板（19 宝石色）');
+        setCustomPaletteSelections(buildBeanPuddingGamePaletteSelections());
+        setIsCustomPalette(true);
+      }
+    } else {
+      const merged: PaletteSelections = {};
+      fullBeadPalette.forEach((c) => {
+        const h = c.hex.toUpperCase();
+        merged[h] = savedSelections?.[h] !== undefined ? !!savedSelections[h] : true;
+      });
+      setCustomPaletteSelections(merged);
+      setIsCustomPalette(true);
+    }
+  }, []);
+
+  const handleGamePaletteOnlyChange = useCallback((next: boolean) => {
+    saveGamePaletteOnlyPreference(next);
+    setUseGamePaletteOnly(next);
+    setShowFullPalette(false);
+    setCustomPaletteSelections((prev) => {
+      const nextSel = next ? shrinkSelectionsToGameGems(prev) : expandSelectionsToFullMard(prev);
+      savePaletteSelections(nextSel);
+      return nextSel;
     });
-    // 不进行色号系统转换，保持原始的MARD色号和hex值
-    setActiveBeadPalette(newActiveBeadPalette);
-  }, [customPaletteSelections, excludedColorKeys, remapTrigger]);
+    setRemapTrigger((t) => t + 1);
+  }, []);
+
+  const handleLoadBeanPuddingGamePalette = useCallback(() => {
+    setCustomPaletteSelections((prev) => {
+      if (useGamePaletteOnly) {
+        const next = buildBeanPuddingGamePaletteSelections();
+        savePaletteSelections(next);
+        return next;
+      }
+      const next = { ...prev };
+      BEAN_PUDDING_GAME_PALETTE_HEX.forEach((h) => {
+        next[h.toUpperCase()] = true;
+      });
+      savePaletteSelections(next);
+      return next;
+    });
+    setIsCustomPalette(true);
+  }, [useGamePaletteOnly]);
 
   // --- Event Handlers ---
 
@@ -436,7 +499,7 @@ export default function Home() {
     localStorage.setItem('focusMode_pixelData', JSON.stringify(mappedPixelData));
     localStorage.setItem('focusMode_gridDimensions', JSON.stringify(gridDimensions));
     localStorage.setItem('focusMode_colorCounts', JSON.stringify(colorCounts));
-    localStorage.setItem('focusMode_selectedColorSystem', selectedColorSystem);
+    localStorage.setItem('focusMode_selectedColorSystem', EDITOR_COLOR_SYSTEM);
     
     // 跳转到专心拼豆页面
     // 如果当前在线上域名，优先提示并跳本地，避免误以为进入了本地工作台
@@ -650,8 +713,10 @@ export default function Home() {
           // 设置格子数量为导入的尺寸，避免重新映射时尺寸被修改
           setGranularity(gridDimensions.N);
           setGranularityInput(gridDimensions.N.toString());
+
+          handleLoadBeanPuddingGamePalette();
           
-          alert(`成功导入CSV文件！图纸尺寸：${gridDimensions.N}x${gridDimensions.M}，共使用${Object.keys(colorCountsMap).length}种颜色。`);
+          alert(`成功导入CSV文件！图纸尺寸：${gridDimensions.N}x${gridDimensions.M}，共使用${Object.keys(colorCountsMap).length}种颜色。已同步《豆花》游戏色板。`);
         })
         .catch(error => {
           console.error('CSV导入失败:', error);
@@ -695,9 +760,9 @@ export default function Home() {
 
           setGranularity(gridDimensions.N);
           setGranularityInput(gridDimensions.N.toString());
-          // TXT 为游戏关卡索引语义，导入后默认切回 MARD，避免显示为 T01 等其他体系色号
-          setSelectedColorSystem('MARD');
           setTxtImportedColorIndexByHex(Object.keys(colorIndexByHex).length > 0 ? colorIndexByHex : null);
+
+          handleLoadBeanPuddingGamePalette();
           setIsTxtImportMode(true);
           const fileNameWithoutExt = file.name.replace(/\.[^.]+$/, '');
           const parsedFromMeta = tryReadLevelIdFromMeta(meta?.level?.id);
@@ -714,7 +779,7 @@ export default function Home() {
             setExportScrambleSeed(Math.max(1, Math.floor(meta.scramble.seed)));
           }
 
-          alert(`成功导入TXT文件！图纸尺寸：${gridDimensions.N}x${gridDimensions.M}，共使用${Object.keys(colorCountsMap).length}种颜色。${meta ? '\n已读取第三段源信息并恢复可用配置。' : ''}`);
+          alert(`成功导入TXT文件！图纸尺寸：${gridDimensions.N}x${gridDimensions.M}，共使用${Object.keys(colorCountsMap).length}种颜色。已同步《豆花》游戏色板。${meta ? '\n已读取第三段源信息并恢复可用配置。' : ''}`);
         })
         .catch(error => {
           console.error('TXT导入失败:', error);
@@ -739,6 +804,7 @@ export default function Home() {
         setGranularity(defaultGranularity);
         setGranularityInput(defaultGranularity.toString());
         setRemapTrigger(prev => prev + 1); // Trigger full remap for new image
+        handleLoadBeanPuddingGamePalette();
       };
       reader.onerror = () => {
           console.error("文件读取失败");
@@ -1118,7 +1184,17 @@ export default function Home() {
         // setTotalBeadCount(0);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [originalImageSrc, granularity, similarityThreshold, customPaletteSelections, pixelationMode, remapTrigger, isTxtImportMode]);
+  }, [
+    originalImageSrc,
+    granularity,
+    similarityThreshold,
+    activeBeadPalette,
+    customPaletteSelections,
+    pixelationMode,
+    remapTrigger,
+    isTxtImportMode,
+    useGamePaletteOnly,
+  ]);
 
   // 确保文件输入框引用在组件挂载后正确设置
   useEffect(() => {
@@ -1147,7 +1223,7 @@ export default function Home() {
           totalBeadCount,
           options: options || downloadOptions,
           activeBeadPalette,
-          selectedColorSystem
+          selectedColorSystem: EDITOR_COLOR_SYSTEM
         });
     };
 
@@ -1186,8 +1262,11 @@ export default function Home() {
             });
             console.log("Step 3: Potential Hex Keys (after removing other current exclusions):", Array.from(potentialRemapHexKeys));
 
-            // 4. 基于剩余的hex值创建重映射调色板
-            const remapTargetPalette = fullBeadPalette.filter(color => potentialRemapHexKeys.has(color.hex.toUpperCase()));
+            // 4. 基于剩余的hex值创建重映射调色板（游戏模式：19 宝石色；关：完整 MARD 库）
+            const basePaletteForRemap = useGamePaletteOnly ? beanGamePalette : fullBeadPalette;
+            const remapTargetPalette = basePaletteForRemap.filter(color =>
+              potentialRemapHexKeys.has(color.hex.toUpperCase()),
+            );
             const remapTargetHexKeys = remapTargetPalette.map(p => p.hex.toUpperCase());
             console.log("Step 4: Remap Target Palette Hex Keys:", remapTargetHexKeys);
 
@@ -1201,7 +1280,7 @@ export default function Home() {
             console.log(`Remapping target palette (based on initial grid colors minus all exclusions) contains ${remapTargetPalette.length} colors.`);
 
             // 查找被排除颜色的RGB值用于重映射
-            const excludedColorData = fullBeadPalette.find(p => p.hex.toUpperCase() === hexKey);
+            const excludedColorData = basePaletteForRemap.find(p => p.hex.toUpperCase() === hexKey);
             // 检查排除颜色的数据是否存在
              if (!excludedColorData || !mappedPixelData || !gridDimensions) {
                  console.error("Cannot exclude color: Missing data for remapping.");
@@ -1642,59 +1721,6 @@ export default function Home() {
     }
   };
 
-  // 处理自定义色板中单个颜色的选择变化
-  const handleSelectionChange = (hexValue: string, isSelected: boolean) => {
-    const normalizedHex = hexValue.toUpperCase();
-    setCustomPaletteSelections(prev => ({
-      ...prev,
-      [normalizedHex]: isSelected
-    }));
-    setIsCustomPalette(true);
-  };
-
-  // 保存自定义色板并应用
-  const handleSaveCustomPalette = () => {
-    savePaletteSelections(customPaletteSelections);
-    setIsCustomPalette(true);
-    setIsCustomPaletteEditorOpen(false);
-    // 触发图像重新处理
-    setRemapTrigger(prev => prev + 1);
-    // 退出手动上色模式
-    setIsManualColoringMode(false);
-    setSelectedColor(null);
-    setIsEraseMode(false);
-  };
-
-  // ++ 新增：导出自定义色板配置 ++
-  const handleExportCustomPalette = () => {
-    const selectedHexValues = Object.entries(customPaletteSelections)
-      .filter(([, isSelected]) => isSelected)
-      .map(([hexValue]) => hexValue);
-
-    if (selectedHexValues.length === 0) {
-      alert("当前没有选中的颜色，无法导出。");
-      return;
-    }
-
-    // 导出格式：仅基于hex值
-    const exportData = {
-      version: "3.0", // 新版本号
-      selectedHexValues: selectedHexValues,
-      exportDate: new Date().toISOString(),
-      totalColors: selectedHexValues.length
-    };
-
-    const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'custom-perler-palette.json';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  };
-
   const seededShuffle = (arr: number[], seed: number): number[] => {
     const a = arr.slice();
     let s = seed >>> 0;
@@ -1913,16 +1939,22 @@ export default function Home() {
     const currentLevelIdValue = String(getFormattedLevelCompleteName().match(/^Level(\d+)_Complete$/)?.[1] ?? "0");
     const width = Number(draft?.level?.width ?? 0);
     const height = Number(draft?.level?.height ?? 0);
-    const cells = Array.isArray(draft?.level?.cells) ? draft.level.cells : [];
+    const cells: unknown[] = Array.isArray(draft?.level?.cells) ? draft.level.cells : [];
     const pegs = Array.isArray(draft?.initialPegColors) ? draft.initialPegColors : [];
     if (width <= 0 || height <= 0 || cells.length !== width * height || pegs.length !== width * height) {
       alert("TXT 导出失败：关卡数据尺寸不正确。");
       return;
     }
 
-    const targetLines = toTxtGridLines(cells, width, height);
-    const initialLines = toTxtGridLines(pegs, width, height);
-    const usedColorIndices = Array.from(new Set(cells.filter((x: unknown) => typeof x === "number" && Number(x) > 0).map((x: number) => Number(x)))).sort((a, b) => a - b);
+    const targetLines = toTxtGridLines(cells as (number | null)[], width, height);
+    const initialLines = toTxtGridLines(pegs as (number | null)[], width, height);
+    const usedColorIndices: number[] = Array.from(
+      new Set(
+        cells
+          .filter((x: unknown): x is number => typeof x === "number" && Number.isFinite(x) && Number(x) > 0)
+          .map((x: number) => x),
+      ),
+    ).sort((a, b) => a - b);
     const palette: string[] = Array.isArray(draft?.level?.palette) ? draft.level.palette : [];
     const paletteInfo = usedColorIndices.map((idx) => ({
       index: idx,
@@ -1980,83 +2012,6 @@ export default function Home() {
     setIsExportPreviewOpen(false);
   };
 
-  // ++ 新增：处理导入的色板文件 ++
-  const handleImportPaletteFile = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      try {
-        const content = e.target?.result as string;
-        const data = JSON.parse(content);
-
-        // 检查文件格式
-        if (!Array.isArray(data.selectedHexValues)) {
-          throw new Error("无效的文件格式：文件必须包含 'selectedHexValues' 数组。");
-        }
-
-        console.log("检测到基于hex值的色板文件");
-
-        const importedHexValues = data.selectedHexValues as string[];
-        const validHexValues: string[] = [];
-        const invalidHexValues: string[] = [];
-
-        // 验证hex值
-        importedHexValues.forEach(hex => {
-          const normalizedHex = hex.toUpperCase();
-          const colorData = fullBeadPalette.find(color => color.hex.toUpperCase() === normalizedHex);
-          if (colorData) {
-            validHexValues.push(normalizedHex);
-          } else {
-            invalidHexValues.push(hex);
-          }
-        });
-
-        if (invalidHexValues.length > 0) {
-          console.warn("导入时发现无效的hex值:", invalidHexValues);
-          alert(`导入完成，但以下颜色无效已被忽略：\n${invalidHexValues.join(', ')}`);
-        }
-
-        if (validHexValues.length === 0) {
-          alert("导入的文件中不包含任何有效的颜色。");
-          return;
-        }
-
-        console.log(`成功验证 ${validHexValues.length} 个有效的hex值`);
-
-        // 基于有效的hex值创建新的selections对象
-        const allHexValues = fullBeadPalette.map(color => color.hex.toUpperCase());
-        const newSelections = presetToSelections(allHexValues, validHexValues);
-        setCustomPaletteSelections(newSelections);
-        setIsCustomPalette(true); // 标记为自定义
-        alert(`成功导入 ${validHexValues.length} 个颜色！`);
-
-      } catch (error) {
-        console.error("导入色板配置失败:", error);
-        alert(`导入失败: ${error instanceof Error ? error.message : '未知错误'}`);
-      } finally {
-        // 重置文件输入，以便可以再次导入相同的文件
-        if (event.target) {
-          event.target.value = '';
-        }
-      }
-    };
-    reader.onerror = () => {
-      alert("读取文件失败。");
-       // 重置文件输入
-      if (event.target) {
-        event.target.value = '';
-      }
-    };
-    reader.readAsText(file);
-  };
-
-  // ++ 新增：触发导入文件选择 ++
-  const triggerImportPalette = () => {
-    importPaletteInputRef.current?.click();
-  };
-
   // 新增：处理颜色高亮
   const handleHighlightColor = (colorHex: string) => {
     setHighlightColorKey(colorHex);
@@ -2065,11 +2020,6 @@ export default function Home() {
   // 新增：高亮完成回调
   const handleHighlightComplete = () => {
     setHighlightColorKey(null);
-  };
-
-  // 新增：切换完整色板显示
-  const handleToggleFullPalette = () => {
-    setShowFullPalette(!showFullPalette);
   };
 
   // 新增：处理颜色选择，同时管理模式切换
@@ -2128,9 +2078,9 @@ export default function Home() {
     }
   };
 
-  // 新增：执行颜色替换
-  const handleColorReplace = (sourceColor: { key: string; color: string }, targetColor: { key: string; color: string }) => {
-    if (!mappedPixelData || !gridDimensions) return;
+  // 新增：执行颜色替换（全图所有与源 hex 一致的格子 → 目标色）
+  const handleColorReplace = (sourceColor: { key: string; color: string }, targetColor: { key: string; color: string }): number => {
+    if (!mappedPixelData || !gridDimensions) return 0;
 
     const { N, M } = gridDimensions;
     const newPixelData = mappedPixelData.map(row => row.map(cell => ({ ...cell })));
@@ -2191,6 +2141,67 @@ export default function Home() {
     
     // 清除高亮
     setHighlightColorKey(null);
+    return replaceCount;
+  };
+
+  const sortedActiveReplaceTargets = useMemo(() => {
+    const list = activeBeadPalette;
+    const colorData = list.map((p) => ({
+      key: getDisplayKeyForHex(p.hex),
+      color: p.hex,
+    }));
+    const sorted = sortColorsByHue(colorData);
+    const order = new Map(sorted.map((c, idx) => [c.color.toUpperCase(), idx]));
+    return [...list].sort(
+      (a, b) => (order.get(a.hex.toUpperCase()) ?? 0) - (order.get(b.hex.toUpperCase()) ?? 0),
+    );
+  }, [activeBeadPalette, txtImportedColorIndexByHex]);
+
+  const beginReplaceFromStatRow = (hexKey: string) => {
+    const src = hexKey.toUpperCase();
+    setPendingReplaceSourceHex(src);
+    setHighlightColorKey(src);
+  };
+
+  const cancelPendingStatReplace = () => {
+    setPendingReplaceSourceHex(null);
+    setHighlightColorKey(null);
+  };
+
+  const applyStatRowReplaceToTarget = (targetHexRaw: string) => {
+    if (!mappedPixelData || !colorCounts || !pendingReplaceSourceHex) {
+      alert('请先生成或导入图纸。');
+      return;
+    }
+    const src = pendingReplaceSourceHex;
+    const tgt = targetHexRaw.toUpperCase();
+    if (!Object.keys(colorCounts).some((k) => k.toUpperCase() === src)) {
+      cancelPendingStatReplace();
+      return;
+    }
+    if (src === tgt) {
+      alert('原颜色与目标颜色相同，无需替换。');
+      return;
+    }
+    const tgtEntry = activeBeadPalette.find((p) => p.hex.toUpperCase() === tgt);
+    if (!tgtEntry) {
+      alert(
+        useGamePaletteOnly
+          ? '目标颜色不在当前可用的《豆花》游戏宝石色中。'
+          : '目标颜色不在当前可用色板中（请到色板设置中勾选或使用更高颜色合并阈值缩小色数）。',
+      );
+      return;
+    }
+    const n = handleColorReplace(
+      { key: getDisplayKeyForHex(src), color: src },
+      { key: tgtEntry.key, color: tgtEntry.hex },
+    );
+    setPendingReplaceSourceHex(null);
+    if (n === 0) {
+      alert('没有格子被替换。');
+    } else {
+      alert(`已将 ${n} 格从 ${getDisplayKeyForHex(src)} 替换为 ${getDisplayKeyForHex(tgt)}。`);
+    }
   };
 
   // 生成完整色板数据（用户自定义色板中选中的所有颜色）
@@ -2210,7 +2221,7 @@ export default function Home() {
     
     // 使用色相排序而不是色号排序
     return sortColorsByHue(selectedColors);
-  }, [customPaletteSelections, selectedColorSystem]);
+  }, [customPaletteSelections]);
 
   return (
     <>
@@ -2500,71 +2511,68 @@ export default function Home() {
                   </div>
                 </div>
 
-                {/* 色号系统选择器 */}
-                <div className="sm:col-span-2">
-                  <label className="block text-xs sm:text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5 sm:mb-2">色号系统:</label>
-                  <div className="flex flex-wrap gap-2">
-                    {colorSystemOptions.map(option => (
-                      <button
-                        key={option.key}
-                        onClick={() => setSelectedColorSystem(option.key as ColorSystem)}
-                        className={`px-3 py-2 text-sm rounded-lg border transition-all duration-200 flex-shrink-0 ${
-                          selectedColorSystem === option.key
-                            ? 'bg-blue-500 text-white border-blue-500 shadow-md transform scale-105'
-                            : 'bg-white dark:bg-gray-700 text-gray-700 dark:text-gray-300 border-gray-300 dark:border-gray-600 hover:border-blue-400 dark:hover:border-blue-500 hover:bg-blue-50 dark:hover:bg-gray-600'
-                        }`}
+                {/* 调色板范围：分段按钮（左=关卡宝石 19 色，右=完整 MARD），避免小型复选框难辨认、易与语义弄反 */}
+                <div className="sm:col-span-2 rounded-xl border-2 border-blue-200 dark:border-blue-900/60 bg-blue-50/80 dark:bg-gray-900/60 p-3 shadow-sm ring-1 ring-blue-100/80 dark:ring-blue-950/40">
+                  <div className="text-xs font-semibold text-blue-900 dark:text-blue-200 mb-2">调色板范围</div>
+                  <div
+                    role="radiogroup"
+                    aria-label="选择像素化使用的色库范围"
+                    className="flex rounded-lg overflow-hidden border-2 border-blue-400/70 dark:border-blue-700 shadow-inner"
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={useGamePaletteOnly}
+                      onClick={() => handleGamePaletteOnlyChange(true)}
+                      className={`flex-1 py-3 px-2 sm:px-3 text-center transition-colors min-h-[3.25rem] ${
+                        useGamePaletteOnly
+                          ? 'bg-blue-600 text-white shadow-inner'
+                          : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-blue-50 dark:hover:bg-gray-700'
+                      }`}
+                    >
+                      <span className="block text-sm font-bold leading-tight">豆花关卡宝石色</span>
+                      <span
+                        className={`block mt-1 text-[11px] leading-snug ${useGamePaletteOnly ? 'text-blue-100' : 'text-gray-500 dark:text-gray-400'}`}
                       >
-                        {option.name}
-                      </button>
-                    ))}
+                        固定 19 色，对齐游戏内豆子
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={!useGamePaletteOnly}
+                      onClick={() => handleGamePaletteOnlyChange(false)}
+                      className={`flex-1 py-3 px-2 sm:px-3 text-center transition-colors border-l-2 border-blue-400/50 dark:border-blue-800 min-h-[3.25rem] ${
+                        !useGamePaletteOnly
+                          ? 'bg-blue-600 text-white shadow-inner'
+                          : 'bg-white dark:bg-gray-800 text-gray-700 dark:text-gray-200 hover:bg-blue-50 dark:hover:bg-gray-700'
+                      }`}
+                    >
+                      <span className="block text-sm font-bold leading-tight">完整 MARD 色号库</span>
+                      <span
+                        className={`block mt-1 text-[11px] leading-snug ${!useGamePaletteOnly ? 'text-blue-100' : 'text-gray-500 dark:text-gray-400'}`}
+                      >
+                        全量拼豆色（可勾选裁剪）
+                      </span>
+                    </button>
                   </div>
+                  <p className="mt-2 text-[11px] text-blue-950/75 dark:text-blue-200/80 leading-relaxed">
+                    点左侧仅使用关卡宝石色；点右侧使用原先完整的 MARD 映射色板。当前选择会记住到本机。
+                  </p>
                 </div>
 
-                {/* 自定义色板按钮 */}
                 <div className="sm:col-span-2 mt-3">
-                  <button
-                    onClick={() => setIsCustomPaletteEditorOpen(true)}
-                    className="w-full py-2.5 px-3 flex items-center justify-center gap-2 bg-gradient-to-r from-blue-500 to-purple-500 text-white font-medium rounded-lg shadow-sm transition-all duration-200 hover:shadow-md hover:from-blue-600 hover:to-purple-600"
-                  >
-                    <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-                      <path fillRule="evenodd" d="M4 2a2 2 0 00-2 2v11a3 3 0 106 0V4a2 2 0 00-2-2H4zm1 14a1 1 0 100-2 1 1 0 000 2zm5-1.757l4.9-4.9a2 2 0 000-2.828L13.485 5.1a2 2 0 00-2.828 0L10 5.757v8.486zM16 18H9.071l6-6H16a2 2 0 012 2v2a2 2 0 01-2 2z" clipRule="evenodd" />
-                    </svg>
-                    管理色板 ({Object.values(customPaletteSelections).filter(Boolean).length} 色)
-                  </button>
                   {isCustomPalette && (
-                    <p className="text-xs text-center text-blue-500 dark:text-blue-400 mt-1.5">当前使用自定义色板</p>
+                    <p className="text-xs text-center text-blue-500 dark:text-blue-400 mt-1.5">
+                      {useGamePaletteOnly
+                        ? '当前：豆花游戏 19 宝石色（MARD 显示）'
+                        : `当前：完整 MARD 拼豆色号库（已选 ${Object.values(customPaletteSelections).filter(Boolean).length} / ${fullBeadPalette.length} 色）`}
+                    </p>
                   )}
                 </div>
               </div>
             )}
 
-            {/* 自定义色板编辑器弹窗 - 这是新增的部分 */}
-            {isCustomPaletteEditorOpen && (
-              <div className="fixed inset-0 bg-black bg-opacity-50 backdrop-blur-sm z-50 flex justify-center items-center p-4">
-                <div className="bg-white dark:bg-gray-800 rounded-xl shadow-2xl w-full max-w-4xl max-h-[90vh] overflow-hidden flex flex-col">
-                   {/* 添加隐藏的文件输入框 */}
-                   <input
-                    type="file"
-                    accept=".json"
-                    ref={importPaletteInputRef}
-                    onChange={handleImportPaletteFile}
-                    className="hidden"
-                  />
-                  <div className="p-4 sm:p-6 flex-1 overflow-y-auto"> {/* 让内容区域可滚动 */}
-                    <CustomPaletteEditor
-                      allColors={fullBeadPalette}
-                      currentSelections={customPaletteSelections}
-                      onSelectionChange={handleSelectionChange}
-                      onSaveCustomPalette={handleSaveCustomPalette}
-                      onClose={() => setIsCustomPaletteEditorOpen(false)}
-                      onExportCustomPalette={handleExportCustomPalette}
-                      onImportCustomPalette={triggerImportPalette}
-                      selectedColorSystem={selectedColorSystem}
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
 
             {/* Output Section */}
             <div className="w-full md:max-w-2xl">
@@ -2632,47 +2640,118 @@ export default function Home() {
           <div className="w-full md:max-w-2xl mt-6 bg-white dark:bg-gray-800 p-4 rounded-lg shadow border border-gray-100 dark:border-gray-700 color-stats-panel">
             {/* Title color */}
             <h3 className="text-lg font-semibold mb-1 text-gray-700 dark:text-gray-200 text-center">
-              去除杂色 
+              颜色统计与排除
             </h3>
             {/* Subtitle color */}
-            <p className="text-xs text-center text-gray-500 dark:text-gray-400 mb-3">点击下方列表中的颜色可将其从可用列表中排除。总计: {totalBeadCount} 颗</p>
+            <p className="text-xs text-center text-gray-500 dark:text-gray-400 mb-3">
+              使用每行的「排除 / 更换」操作。总计: {totalBeadCount} 颗
+            </p>
             <ul className="space-y-1 max-h-60 overflow-y-auto pr-2 text-sm">
               {Object.keys(colorCounts)
                 .sort(sortColorKeys)
                 .map((hexKey) => {
-                  // 现在key是hex值，需要通过hex获取对应色号系统的色号
                   const displayColorKey = getDisplayKeyForHex(hexKey);
                   const isExcluded = excludedColorKeys.has(hexKey);
                   const count = colorCounts[hexKey].count;
                   const colorHex = colorCounts[hexKey].color;
+                  const hexUpper = hexKey.toUpperCase();
+                  const isReplaceSource = pendingReplaceSourceHex !== null && pendingReplaceSourceHex === hexUpper;
 
                   return (
                     <li
                       key={hexKey}
-                      onClick={() => handleToggleExcludeColor(hexKey)}
-                       // Apply dark mode styles for list items (normal and excluded)
-                      className={`flex items-center justify-between p-1.5 rounded cursor-pointer transition-colors ${ 
+                      className={`flex items-center gap-2 p-1.5 rounded transition-colors ${
                         isExcluded
-                          ? 'bg-red-100 dark:bg-red-900/50 hover:bg-red-200 dark:hover:bg-red-800/60 opacity-60 dark:opacity-70' // Darker red background for excluded
-                          : 'hover:bg-gray-100 dark:hover:bg-gray-700'
-                      }`}
-                      title={isExcluded ? `点击恢复 ${displayColorKey}` : `点击排除 ${displayColorKey}`}
+                          ? 'bg-red-100 dark:bg-red-900/50 opacity-60 dark:opacity-70'
+                          : 'bg-transparent'
+                      } ${isReplaceSource ? 'ring-2 ring-purple-500 ring-offset-1 dark:ring-offset-gray-800' : ''}`}
                     >
-                      <div className={`flex items-center space-x-2 ${isExcluded ? 'line-through' : ''}`}>
-                        {/* Adjust color swatch border */}
+                      <div className={`flex items-center space-x-2 min-w-0 flex-1 ${isExcluded ? 'line-through opacity-90' : ''}`}>
                         <span
                           className="inline-block w-4 h-4 rounded border border-gray-400 dark:border-gray-500 flex-shrink-0"
-                          style={{ backgroundColor: isExcluded ? '#666' : colorHex }} // Darker gray for excluded swatch
-                        ></span>
-                        {/* Adjust text color for key (normal and excluded) */}
-                        <span className={`font-mono font-medium ${isExcluded ? 'text-red-700 dark:text-red-400' : 'text-gray-800 dark:text-gray-200'}`}>{displayColorKey}</span>
+                          style={{ backgroundColor: isExcluded ? '#666' : colorHex }}
+                        />
+                        <span
+                          className={`font-mono font-medium truncate ${isExcluded ? 'text-red-700 dark:text-red-400' : 'text-gray-800 dark:text-gray-200'}`}
+                        >
+                          {displayColorKey}
+                        </span>
                       </div>
-                      {/* Adjust text color for count (normal and excluded) */}
-                      <span className={`text-xs ${isExcluded ? 'text-red-600 dark:text-red-400 line-through' : 'text-gray-600 dark:text-gray-300'}`}>{count} 颗</span>
+                      <div className="flex items-center gap-1 flex-shrink-0">
+                        <span className={`text-xs tabular-nums whitespace-nowrap ${isExcluded ? 'text-red-600 dark:text-red-400' : 'text-gray-600 dark:text-gray-300'}`}>
+                          {count} 颗
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleExcludeColor(hexKey)}
+                          className={`text-[10px] sm:text-xs px-1.5 py-0.5 rounded font-medium border transition-colors ${
+                            isExcluded
+                              ? 'border-blue-400 text-blue-700 bg-blue-50 hover:bg-blue-100 dark:border-blue-600 dark:text-blue-300 dark:bg-blue-950/40 dark:hover:bg-blue-900/50'
+                              : 'border-gray-300 text-gray-700 bg-white hover:bg-gray-50 dark:border-gray-600 dark:text-gray-200 dark:bg-gray-700 dark:hover:bg-gray-600'
+                          }`}
+                        >
+                          {isExcluded ? '恢复' : '排除'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => beginReplaceFromStatRow(hexKey)}
+                          disabled={isExcluded}
+                          title={isExcluded ? '请先恢复颜色再更换' : `将图中全部 ${displayColorKey} 换为其它色`}
+                          className={`text-[10px] sm:text-xs px-1.5 py-0.5 rounded font-medium border transition-colors disabled:opacity-40 disabled:pointer-events-none ${
+                            isReplaceSource
+                              ? 'border-purple-600 text-white bg-purple-600 hover:bg-purple-700 dark:border-purple-500 dark:bg-purple-600'
+                              : 'border-purple-300 text-purple-800 bg-purple-50 hover:bg-purple-100 dark:border-purple-700 dark:text-purple-200 dark:bg-purple-950/50 dark:hover:bg-purple-900/40'
+                          }`}
+                        >
+                          更换
+                        </button>
+                      </div>
                     </li>
                   );
                 })}
             </ul>
+
+            {pendingReplaceSourceHex &&
+              Object.keys(colorCounts).some((k) => k.toUpperCase() === pendingReplaceSourceHex) && (
+              <div className="mt-3 p-3 rounded-lg border border-purple-200 dark:border-purple-800 bg-purple-50/90 dark:bg-purple-950/40">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-gray-800 dark:text-gray-100 mb-2">
+                  <span className="text-gray-600 dark:text-gray-400">将图中</span>
+                  <span
+                    className="inline-block w-6 h-6 rounded border-2 border-white dark:border-gray-700 shadow-sm flex-shrink-0"
+                    style={{ backgroundColor: pendingReplaceSourceHex }}
+                  />
+                  <span className="font-mono font-semibold">{getDisplayKeyForHex(pendingReplaceSourceHex)}</span>
+                  <span className="text-gray-600 dark:text-gray-400">（选中）全部替换为：</span>
+                  <button
+                    type="button"
+                    onClick={cancelPendingStatReplace}
+                    className="ml-auto text-[11px] px-2 py-0.5 rounded border border-gray-300 dark:border-gray-600 hover:bg-gray-100 dark:hover:bg-gray-700"
+                  >
+                    取消
+                  </button>
+                </div>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400 mb-2">
+                  点击下方色块选择目标色号（当前可用 {activeBeadPalette.length} 色）
+                </p>
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                  {sortedActiveReplaceTargets.map((p) => {
+                    const h = p.hex.toUpperCase();
+                    if (h === pendingReplaceSourceHex) return null;
+                    return (
+                      <button
+                        key={h}
+                        type="button"
+                        title={getDisplayKeyForHex(h)}
+                        onClick={() => applyStatRowReplaceToTarget(h)}
+                        className="w-8 h-8 rounded border-2 border-gray-200 dark:border-gray-600 hover:scale-110 hover:border-purple-500 focus:outline-none focus:ring-2 focus:ring-purple-400 transition-transform flex-shrink-0"
+                        style={{ backgroundColor: p.hex }}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {excludedColorKeys.size > 0 && (
                 <div className="mt-3">
                   <button
@@ -2697,7 +2776,9 @@ export default function Home() {
                         {Array.from(excludedColorKeys).length > 0 ? (
                           <ul className="space-y-1">
                             {Array.from(excludedColorKeys).sort(sortColorKeys).map(hexKey => {
-                              const colorData = fullBeadPalette.find(color => color.hex.toUpperCase() === hexKey.toUpperCase());
+                              const colorData = (useGamePaletteOnly ? beanGamePalette : fullBeadPalette).find(
+                                (color) => color.hex.toUpperCase() === hexKey.toUpperCase(),
+                              );
                               return (
                                 <li key={hexKey} className="flex justify-between items-center p-1 hover:bg-gray-200 dark:hover:bg-gray-700 rounded">
                                   <div className="flex items-center space-x-2">
@@ -2757,7 +2838,7 @@ export default function Home() {
          {!isManualColoringMode && originalImageSrc && activeBeadPalette.length === 0 && excludedColorKeys.size > 0 && (
              // Apply dark mode styles to the warning box
              <div className="w-full md:max-w-2xl mt-6 bg-yellow-100 dark:bg-yellow-900/50 p-4 rounded-lg shadow border border-yellow-200 dark:border-yellow-800/60 text-center text-sm text-yellow-800 dark:text-yellow-300">
-                 当前可用颜色过少或为空。请在上方统计列表中查看已排除的颜色并恢复部分，或更换色板。
+                 当前可用颜色过少或为空。请在上方统计列表中查看已排除的颜色并恢复部分。
                  {excludedColorKeys.size > 0 && (
                       // Apply dark mode styles to the inline "restore all" button
                       <button
@@ -2836,7 +2917,7 @@ export default function Home() {
 
          {/* Tooltip Display (Needs update in GridTooltip.tsx) */}
          {tooltipData && (
-            <GridTooltip tooltipData={tooltipData} selectedColorSystem={selectedColorSystem} />
+            <GridTooltip tooltipData={tooltipData} selectedColorSystem={EDITOR_COLOR_SYSTEM} />
           )}
 
       </main>
@@ -2869,12 +2950,13 @@ export default function Home() {
           colors={currentGridColors}
           selectedColor={selectedColor}
           onColorSelect={handleColorSelect}
-          selectedColorSystem={selectedColorSystem}
+          selectedColorSystem={EDITOR_COLOR_SYSTEM}
           isEraseMode={isEraseMode}
           onEraseToggle={handleEraseToggle}
           fullPaletteColors={fullPaletteColors}
           showFullPalette={showFullPalette}
-          onToggleFullPalette={handleToggleFullPalette}
+          setShowFullPalette={setShowFullPalette}
+          useGamePaletteOnly={useGamePaletteOnly}
           colorReplaceState={colorReplaceState}
           onColorReplaceToggle={handleColorReplaceToggle}
           onColorReplace={handleColorReplace}
@@ -2895,7 +2977,7 @@ export default function Home() {
             mappedPixelData={mappedPixelData}
             gridDimensions={gridDimensions}
             selectedColor={selectedColor}
-            selectedColorSystem={selectedColorSystem}
+            selectedColorSystem={EDITOR_COLOR_SYSTEM}
             onPixelEdit={handleMagnifierPixelEdit}
             cellSize={gridDimensions ? Math.min(6, Math.max(4, 500 / Math.max(gridDimensions.N, gridDimensions.M))) : 6}
             selectionArea={magnifierSelectionArea}
@@ -2932,7 +3014,7 @@ export default function Home() {
         onProceedWithoutDownload={handleProceedToFocusMode}
         mappedPixelData={mappedPixelData}
         gridDimensions={gridDimensions}
-        selectedColorSystem={selectedColorSystem}
+        selectedColorSystem={EDITOR_COLOR_SYSTEM}
       />
 
       {/* 导出前预览打乱拼豆 */}

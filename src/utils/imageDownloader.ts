@@ -47,7 +47,7 @@ function sortColorKeys(a: string, b: string): number {
 }
 
 const DEFAULT_LEVEL_PALETTE = [
-  '#000000', '#2aa2f4', '#a65423', '#1ed1bc', '#2152d6',
+  '#2aa2f4', '#a65423', '#1ed1bc', '#2152d6',
   '#25ba4b', '#99d72d', '#eea0e2', '#e3d580', '#ec831b',
   '#ef5adc', '#8929da', '#b2275b', '#ce1f14', '#d1d1d1',
   '#e9c023', '#6e3b21', '#22782e', '#3e4350', '#f3b239',

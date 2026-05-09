@@ -15,7 +15,9 @@ interface FloatingColorPaletteProps {
   onEraseToggle: () => void;
   fullPaletteColors: { key: string; color: string }[];
   showFullPalette: boolean;
-  onToggleFullPalette: () => void;
+  setShowFullPalette: (showFull: boolean) => void;
+  /** 与工作区「仅游戏色板」一致：文案区分游戏 19 色 / 完整 MARD */
+  useGamePaletteOnly?: boolean;
   colorReplaceState: ColorReplaceState;
   onColorReplaceToggle: () => void;
   onColorReplace: (sourceColor: { key: string; color: string }, targetColor: { key: string; color: string }) => void;
@@ -35,7 +37,8 @@ const FloatingColorPalette: React.FC<FloatingColorPaletteProps> = ({
   onEraseToggle,
   fullPaletteColors,
   showFullPalette,
-  onToggleFullPalette,
+  setShowFullPalette,
+  useGamePaletteOnly = true,
   colorReplaceState,
   onColorReplaceToggle,
   onColorReplace,
@@ -277,14 +280,43 @@ const FloatingColorPalette: React.FC<FloatingColorPaletteProps> = ({
             </button>
           </div>
 
-          {/* 色板切换 */}
-          <div className="flex gap-2 mb-3">
-            <button
-              onClick={onToggleFullPalette}
-              className="w-full text-xs py-2 px-3 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-600 transition-colors"
-            >
-              {showFullPalette ? `当前色板 (${colors.length})` : `完整色板 (${fullPaletteColors.length})`}
-            </button>
+          {/* 色板选项 */}
+          <div className="mb-3">
+            <p className="text-[11px] font-medium text-gray-500 dark:text-gray-400 mb-1.5">色板选项</p>
+            <div className="flex rounded-lg overflow-hidden border border-gray-200 dark:border-gray-600">
+              <button
+                type="button"
+                onClick={() => setShowFullPalette(false)}
+                className={`flex-1 py-2 px-1.5 text-[11px] leading-tight font-medium transition-colors ${
+                  !showFullPalette
+                    ? 'bg-blue-500 text-white'
+                    : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
+                }`}
+              >
+                {useGamePaletteOnly ? '豆花游戏画板' : '图纸用色'}
+                <span
+                  className={`block mt-0.5 text-[10px] font-normal opacity-90 ${!showFullPalette ? 'text-white/90' : 'text-gray-500 dark:text-gray-400'}`}
+                >
+                  ({colors.length} 色)
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowFullPalette(true)}
+                className={`flex-1 py-2 px-1.5 text-[11px] leading-tight font-medium transition-colors border-l border-gray-200 dark:border-gray-600 ${
+                  showFullPalette
+                    ? 'bg-blue-500 text-white'
+                    : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
+                }`}
+              >
+                {useGamePaletteOnly ? '游戏中已选色' : '全部已选色'}
+                <span
+                  className={`block mt-0.5 text-[10px] font-normal opacity-90 ${showFullPalette ? 'text-white/90' : 'text-gray-500 dark:text-gray-400'}`}
+                >
+                  ({fullPaletteColors.length} 色)
+                </span>
+              </button>
+            </div>
           </div>
 
           {/* 颜色网格 */}
